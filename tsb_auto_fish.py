@@ -104,6 +104,9 @@ DEBUG_SHOTS = True               # save debug_*.jpg screenshots on bite / reel s
 
 LOOKAHEAD = 0.12                 # s of velocity look-ahead for the reel controller
 DEADBAND = 2.5                   # px of error before changing mouse state
+RARE_BOX_RATIO = 0.22            # a catch counts as RARE when its teal box height is <= this fraction
+                                 # of the reel track height (the smaller the box, the rarer the fish;
+                                 # tunable: config "tuning" -> rare_box_ratio)
 EMA_V = 0.55                     # smoothing of the zone velocity
 EMA_VF = 0.35                    # smoothing of the fish velocity
 
@@ -220,6 +223,14 @@ class INPUT(ctypes.Structure):
 
 def _send_input(inp):
     USER32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+def box_ratio_median(ratios):
+    """Median of the per-frame (teal box height / track height) samples of one reel, or None."""
+    if not ratios:
+        return None
+    srt = sorted(ratios)
+    return srt[len(srt) // 2]
 
 
 def cfg_number(section, key, default, lo, hi):
@@ -779,18 +790,19 @@ def grab(bbox):
 def analyze_hud(pil):
     """Parse the reeling HUD. Returns a dict, or None when the reel track is not on screen.
 
-    The HUD is not anchored to a fixed screen position: it shifts with the camera and
-    scales with zoom, so the detector first locates the reel TRACK itself (the two long
-    near-white vertical border lines of its rounded rectangle) and then looks for the
-    teal zone, the fish icon and the progress meter only inside / next to that track.
-    Every size test is relative to the track (gap between the border lines, track height)
-    so it works for the small classic HUD AND the big close-up HUD of the inward zoom mode.
+    The HUD shifts with the camera and scales with zoom, so the detector first locates the
+    reel TRACK (the two near-white border lines of its rounded rectangle) and then looks for
+    the teal zone, the fish icon and the progress meter only inside / next to that track.
+    Every size test is relative to the track (gap between the border lines, track height),
+    so the small classic HUD and the big close-up HUD of the inward zoom mode both work.
+    Several white column pairs are tried (the rod gauge pole can sit close to the track and
+    scene highlights can pollute a column): the first pair that yields a valid zone wins.
     """
     im = np.asarray(pil).astype(np.int16)
     R, G, B = im[:, :, 0], im[:, :, 1], im[:, :, 2]
     x0, y0 = HUD_BBOX[0], HUD_BBOX[1]
 
-    # --- 1) locate the track: two long near-white vertical border lines
+    # --- 1) candidate border lines: columns with many near-white pixels
     white = (R > 202) & (G > 202) & (B > 202)
     wsub = white[:, :]
     colcnt = wsub.sum(axis=0)
@@ -804,7 +816,7 @@ def analyze_hud(pil):
             groups.append([c])
     centers = [int(round(float(np.mean(g)))) for g in groups]
 
-    def _white_span(col_mask, max_gap=140):
+    def _white_span(col_mask, max_gap=260):
         """(first, last) row of the biggest cluster of white pixels in a column, bridging gaps.
         The track border is a striped ornament in the outward view (white runs of ~20 px with
         4-5 px gaps) and the teal zone is drawn across the border lines there (gaps up to ~90
@@ -827,33 +839,51 @@ def analyze_hud(pil):
             best = (s, p)
         return best
 
+    # During the "tall" catch animation the zone is drawn over the border lines and hides
+    # them, so the border's vertical span may be interrupted by teal as well as by its own
+    # striped ornament -> count zone-teal pixels as bridge evidence when tracing a column.
+    teal_all = (G > 100) & (G - R > 22) & (G - R < 85) & (B > G - 45) & (B <= G + 8) & (G < 200)
+    line_ev = wsub | teal_all
     ext = {}
     for c in centers:
-        span = _white_span(wsub[:, max(0, c - 1):c + 2].any(axis=1))
+        span = _white_span(line_ev[:, max(0, c - 1):c + 2].any(axis=1))
         ext[c] = span if span is not None and span[1] - span[0] + 1 >= 60 else None
-    best = None
+
+    pairs = []
     for i in range(len(centers)):
         for j in range(i + 1, len(centers)):
             L, Rr = centers[i], centers[j]
             gap = Rr - L
-            # outward view: gap ~40-55 px; inward close-up view: gap ~80-115 px
+            # outward view: gap ~40-55 px; inward close-up view: gap ~55-115 px
             if not (32 <= gap <= 140) or ext[L] is None or ext[Rr] is None:
-                continue
-            # both border lines belong to the SAME rounded rectangle, so they start at the
-            # same height (the bottom ends differ in the outward view because the zone is
-            # drawn across the border). The top alignment rejects random white columns and
-            # the thin rod gauge pole that sits next to the track in the close-up view.
-            if abs(ext[L][0] - ext[Rr][0]) > 30:
                 continue
             lo = max(ext[L][0], ext[Rr][0])
             hi = min(ext[L][1], ext[Rr][1])
-            if hi - lo < 120:
+            if hi - lo < 110:
                 continue
-            if best is None or gap < best[0]:
-                best = (gap, L, Rr, lo, hi)
-    if best is None:
-        return None
-    gap, L, Rr, t_top, t_bot = best
+            pairs.append((gap, L, Rr, lo, hi))
+    pairs.sort()                                    # smallest gap first (most likely the track)
+    for gap, L, Rr, t_top, t_bot in pairs:
+        out = _analyze_track(im, R, G, B, gap, L, Rr, t_top, t_bot)
+        if out is None:
+            continue
+        # convert crop-local coordinates to absolute screen coordinates
+        out["zt"] += y0
+        out["zb"] += y0
+        out["zl"] += x0
+        out["zr"] += x0
+        out["zc"] = (out["zt"] + out["zb"]) / 2.0
+        if out["fish"] > 0:
+            out["fish"] += y0
+        out["track"] = (out["track"][0] + x0, out["track"][1] + y0,
+                        out["track"][2] + x0, out["track"][3] + y0)
+        return out
+    return None
+
+
+def _analyze_track(im, R, G, B, gap, L, Rr, t_top, t_bot):
+    """Teal zone + fish icon + progress meter for ONE candidate track pair (crop-local
+    coordinates). Returns the HUD dict (crop-local) or None when there is no valid zone."""
     track_h = t_bot - t_top
     ix0, ix1 = L + 3, Rr - 2
     width = ix1 - ix0
@@ -863,8 +893,8 @@ def analyze_hud(pil):
     # --- 2) teal zone, restricted to the track interior
     teal = (G > 100) & (G - R > 22) & (G - R < 85) & (B > G - 45) & (B <= G + 8) & (G < 200)
     sub = teal[t_top:t_bot + 1, ix0:ix1]
-    need = max(12, int(width * 0.55))
-    bridge = max(40, int(width * 0.75))      # gap the fish icon may cut into a zone row
+    need = max(10, int(width * 0.40))            # narrow boxes (rare fish) still count
+    bridge = max(40, int(width * 0.75))          # gap the fish icon may cut into a zone row
     row_len = np.zeros(sub.shape[0], dtype=np.int16)
     row_lo = np.zeros(sub.shape[0], dtype=np.int16)
     row_hi = np.zeros(sub.shape[0], dtype=np.int16)
@@ -893,7 +923,7 @@ def analyze_hud(pil):
         row_lo[r] = best_lo
         row_hi[r] = best_hi
     zrows = np.where(row_len >= need)[0]
-    if len(zrows) < 8:
+    if len(zrows) < 6:
         return None
     blocks = []
     s = p = int(zrows[0])
@@ -906,7 +936,7 @@ def analyze_hud(pil):
             s = p = r
     blocks.append((s, p))
     ra, rb = max(blocks, key=lambda b: b[1] - b[0])
-    min_zh = max(10, int(0.12 * track_h))    # shortest plausible zone at this zoom level
+    min_zh = max(8, int(0.06 * track_h))         # the rarest fish have a much shorter box
     if rb - ra + 1 < min_zh:
         return None
     zt, zb = ra + t_top, rb + t_top
@@ -916,27 +946,30 @@ def analyze_hud(pil):
     zh = zb - zt
     zw = zr - zl
     # scale-relative sanity checks: the zone is a vertical rectangle inside the track.
-    # (outward view: zh/track_h ~0.29-0.41, zw/gap ~0.5-0.72; close-up: ~0.22, ~0.85)
-    if not (min_zh <= zh <= 0.97 * track_h and 0.25 * gap <= zw <= gap):
+    # (outward view: zh/track_h ~0.29-0.41, zw/gap ~0.5-0.72; close-up: ~0.2-0.3, ~0.7-0.8;
+    #  rare fish have smaller boxes, down to ~10 % of the track height)
+    if not (min_zh <= zh <= 1.02 * track_h and 0.18 * gap <= zw <= gap):
         return None
 
     # "tall" = the catch animation where the zone swells: absolute 125 px in the outward
-    # view (track_h <= ~310), 40 % of the track height in the close-up view (zone ~128 px
+    # view (track_h <= ~310), 40 % of the track height in the close-up view (zone ~100 px
     # is normal there, so 125 px would fire all the time)
     tall = zh >= max(125.0, 0.40 * track_h)
     out = {"zt": zt, "zb": zb, "zl": zl, "zr": zr, "zc": (zt + zb) / 2.0, "zh": zh,
            "tall": tall, "fish": -1, "fish_px": 0, "prog": None,
            "track": (L, t_top, Rr, t_bot)}
 
-    # --- 3) fish icon: largest warm (goldfish) or bright-blue blob inside the track
+    # --- 3) fish icon: largest goldfish (warm) / blue / red / green blob inside the track
     fsub = im[t_top:t_bot + 1, ix0:ix1]
     r_, g_, b_ = fsub[:, :, 0], fsub[:, :, 1], fsub[:, :, 2]
-    warm = (r_ > 140) & (r_ - b_ > 45) & (g_ > 100)
-    blue = (b_ > 180) & (g_ > 170) & (b_ - r_ > 40)
-    fmask = (warm | blue).astype(np.uint8)
+    warm = (r_ > 140) & (r_ - b_ > 45) & (g_ > 100)          # goldfish / orange
+    red = (r_ > 140) & (r_ - g_ > 55) & (r_ - b_ > 55)       # red fish
+    green = (g_ > 110) & (g_ - r_ > 30) & (g_ - b_ > 50)     # green fish (not teal: B far below G)
+    blue = (b_ > 180) & (g_ > 170) & (b_ - r_ > 40)          # blue / cyan fish
+    fmask = (warm | red | green | blue).astype(np.uint8)
     n, _lab, stats, cent = cv2.connectedComponentsWithStats(fmask, connectivity=8)
-    # icon size limits relative to the track interior (outward fish ~50-150 px area,
-    # close-up goldfish ~40x38 px), so the same detector serves both zoom levels
+    # icon size limits relative to the track interior, so the same detector serves both
+    # zoom levels (and the smaller icons of rare fish)
     area_lo = max(20, int(0.003 * width * track_h))
     area_hi = int(0.18 * width * track_h)
     fw_min = max(8, int(0.10 * width))
@@ -969,16 +1002,6 @@ def analyze_hud(pil):
             while (top - 1) in rs or (top - 2) in rs:
                 top -= 1 if (top - 1) in rs else 2
             out["prog"] = (bot - top) / (0.72 * max(1, t_bot - t_top))
-
-    # convert crop-local coordinates to absolute screen coordinates
-    out["zt"] += y0
-    out["zb"] += y0
-    out["zl"] += x0
-    out["zr"] += x0
-    out["zc"] = (out["zt"] + out["zb"]) / 2.0
-    if out["fish"] > 0:
-        out["fish"] += y0
-    out["track"] = (L + x0, t_top + y0, Rr + x0, t_bot + y0)
     return out
 
 
@@ -1047,7 +1070,9 @@ SEARCH_ZOOM_IN_TAPS = 4          # I key taps after arriving -> a far-medium vie
 ZOOM_MODE_OUTWARD = "outward"
 ZOOM_MODE_INWARD = "inward"
 INWARD_ZOOM_IN_TAPS = 24         # I taps -> park the camera at the closest zoom clamp
-INWARD_BACKOFF_TAPS = 1          # O taps back out from the clamp (tunable: inward_backoff_taps)
+INWARD_BACKOFF_TAPS = 3          # O taps back out from the clamp (tunable: inward_backoff_taps).
+                                 # 3 taps keeps the whole "!" marker and the reel HUD comfortably
+                                 # on screen; 0-1 is so close that the "!" gets cut off at the top.
 SEARCH_TILT_CLAMP = 2000         # mouse pixels down -> parks the camera at the down pitch clamp
 SEARCH_TILT_BACK = 200           # mouse pixels up from the clamp -> steep top-down view (~-75 deg)
 SEARCH_LEVEL_UP = 990            # mouse pixels up from the search view -> roughly level again
@@ -1114,6 +1139,7 @@ class Bot:
         self.reel_count = 0
         self.catch_count = 0
         self.present_count = 0
+        self.rare_count = 0             # catches with a small box (box_h / track_h <= rare_box_ratio)
 
         # ---- optional JSON config + CLI overrides (webhook / private server / relog rules)
         cfg = {}
@@ -1148,6 +1174,7 @@ class Bot:
                           else ZOOM_MODE_OUTWARD)
         self.zoom_in = self.zoom_mode == ZOOM_MODE_INWARD
         self.inward_backoff_taps = int(cfg_number(tun, "inward_backoff_taps", INWARD_BACKOFF_TAPS, 0, 12))
+        self.rare_box_ratio = cfg_number(tun, "rare_box_ratio", RARE_BOX_RATIO, 0.05, 0.60)
         self.tamper_count = 0
         self.tampers_since_catch = 0
         self.relog_count = 0
@@ -1572,6 +1599,7 @@ class Bot:
         hold = False
         last_fish = None
         reel_log = []
+        box_ratios = []               # per-reel samples of zone height / track height ("box size")
         t_reel = 0.0
         none_streak = 0
         bar_streak = 0
@@ -1624,9 +1652,10 @@ class Bot:
 
         def start_reel():
             """Enter REEL: reset the controller and open a fresh log."""
-            nonlocal reel_log, prev_zc, prev_fish, vz, vf, t_prev, hold, last_fish
+            nonlocal reel_log, box_ratios, prev_zc, prev_fish, vz, vf, t_prev, hold, last_fish
             nonlocal t_reel, none_streak, t_step, steps
             reel_log = []
+            box_ratios = []
             prev_zc = prev_fish = None
             vz = vf = 0.0
             t_prev = None
@@ -1996,10 +2025,20 @@ class Bot:
                         self.catch_count += 1
                         self.tampers_since_catch = 0
                         self.save_reel_log(reel_log)
+                        # "rare reward" proxy: the teal box is smaller the rarer the catch is.
+                        # box_ratio = median zone height / track height during this reel.
+                        box_ratio = box_ratio_median(box_ratios)
+                        rare = box_ratio is not None and box_ratio <= self.rare_box_ratio
+                        if rare:
+                            self.rare_count += 1
+                        box_txt = ""
+                        if box_ratio is not None:
+                            box_txt = f", box {box_ratio * 100:.0f}%" + (", RARE" if rare else "")
                         self.log(f"bar gone after {dur:.2f}s -> catch/reel finished (#{self.catch_count}, "
-                                 f"{len(reel_log)} controller steps)")
+                                 f"{len(reel_log)} controller steps{box_txt})")
                         self.wsend(f"[catch] Fish/reel #{self.catch_count} finished after {dur:.1f}s "
-                                   f"(total catches {self.catch_count}, presents {self.present_count}).")
+                                   f"(total catches {self.catch_count}, presents {self.present_count}, "
+                                   f"rare {self.rare_count}{box_txt}).")
                         self.just_relogged = False
                         self.debug_shot("caught")
                         steps = 0
@@ -2040,6 +2079,11 @@ class Bot:
                                      hud["zt"], hud["zb"], round(zc, 1), hud["fish"],
                                      hud["fish_px"],
                                      "" if hud["prog"] is None else round(hud["prog"], 3), round(err, 1)))
+                    if not hud["tall"]:
+                        tr = hud["track"]
+                        track_h = tr[3] - tr[1]
+                        if track_h > 0:
+                            box_ratios.append(hud["zh"] / float(track_h))
 
             elif state == "AFTER":
                 # right after a catch the HUD lingers for a moment while it fades out - ignore it
@@ -2121,6 +2165,7 @@ class Bot:
                     "background": bool(self.background),
                     "catches": self.catch_count, "presents": self.present_count,
                     "tampers": self.tamper_count, "relogs": self.relog_count,
+                    "rare": self.rare_count,
                     "reel": None if hud is None else {
                         "zt": hud["zt"], "zb": hud["zb"], "zl": hud["zl"], "zr": hud["zr"],
                         "zh": hud["zh"], "zc": hud["zc"], "fish": hud["fish"], "tall": hud["tall"],

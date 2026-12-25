@@ -38,10 +38,11 @@ No executor, no injection, no game-memory reading — it only looks at the scree
 - **Catch → repeat** — catching nudges the character back from the bank a little, so the bot first taps **W for 0.075 s** (`AFTER_CATCH_W`) to step back up into the prompt zone, then casts again. If the prompt still isn't back, it keeps taking **tiny, progressively longer W-only steps** (`AFTER_W_STEPS`: 0.075, 0.075, 0.10, 0.10, 0.125, 0.15, 0.20 s), checking the prompt every 0.5 s and stopping the moment it returns — it **never presses S** after a catch, so it can't drift away from the lake.
 - **Two camera zoom modes** (Settings → *Close-up zoom mode (inward)*, or `tuning.zoom_mode`):
   - **outward** (default) — zoom fully *out* to the max clamp (`O`), then a few `I` taps back in: the classic far view with a wide field of view, small reel HUD, less accurate.
-  - **inward** (close-up) — zoom fully *in* to the min clamp (`I`), then a few `O` taps back out (`inward_backoff_taps`, default 1): the camera stays close, so the reel HUD, the `E Lake Fish` prompt and the red "!" are ~2.5× bigger and detection is **much more accurate**. The zoom preset is re-applied after the pond search restores the camera too.
+  - **inward** (close-up) — zoom fully *in* to the min clamp (`I`), then **3 `O` taps back out** (`inward_backoff_taps`, default 3): the camera stays close, so the reel HUD, the `E Lake Fish` prompt and the red "!" are ~2× bigger and detection is **much more accurate** — while 3 taps keep the whole "!" marker and the reel HUD comfortably on screen (0–1 tap is so close that the "!" gets cut off at the top). The zoom preset is re-applied after the pond search restores the camera too.
+- **Rare catch stats** — the teal box is smaller the rarer the catch is, so the bot measures the box height relative to the reel track for every catch (`box 20%`). Catches whose box is at most `rare_box_ratio` (default **22 %**) of the track height count as **RARE**: the dashboard has a *Rare catches* stat card (also shown in the sidebar, mini overlay and webhook), and every catch log line reports its box size — e.g. `catch/reel finished (#13, 81 controller steps, box 20%, RARE)`.
 
 ### Vision that survives zoom, camera moves & weather
-- The reeling HUD **scales with camera zoom and shifts with the camera**. The detector first locates the **reel track itself** (the two near-white border lines of its rounded rectangle), then looks for the teal zone, the fish icon (largest connected blob) and the progress meter only inside / next to that track — so pond water, ice, glow or the blue catch burst can't be mistaken for the bar. **Every size test is relative to the track** (gap between the border lines, track height): the same detector handles the small outward-view HUD (zone ≈24–33 × 35–89 px) **and** the big close-up HUD of the inward mode (zone ≈70 × 128 px).
+- The reeling HUD **scales with camera zoom and shifts with the camera**. The detector first locates the **reel track itself** (the two near-white border lines of its rounded rectangle), then looks for the teal zone, the fish icon (largest connected blob) and the progress meter only inside / next to that track — so pond water, ice, glow or the blue catch burst can't be mistaken for the bar. **Every size test is relative to the track** (gap between the border lines, track height): the same detector handles the small outward-view HUD (zone ≈24–33 × 35–89 px), the close-up HUD of the inward mode (zone ≈41–45 × 86–128 px) **and the much smaller boxes of rare fish** (down to ~10 % of the track height). Several candidate border-line pairs are tried in turn — the rod gauge pole can sit right next to the track and bright scene highlights (snow, aurora) can pollute a column — and the first pair that yields a valid zone wins, so a polluted border column can no longer make the bar "vanish" mid-reel (that was the rare-fish miss).
 - **Zoom-aware bite detection** — the red "!" is small in the outward view (~30×58 px) and huge in the close-up view (~60×285 px, the bar can reach the top of the screen), so the marker search box and its size/aspect limits follow the active zoom mode. The prompt matcher tries template scales from 0.80 up to 2.20 to cover `E Lake Cast` (outward) and the bigger `E Lake Fish` (close-up).
 - **Camera-zoom normalisation** at session start and after the pond search: the mode's preset clamps at one end (`O` = farthest / `I` = closest, the classic `I`+`O` reset combo is not reliable) and taps back out/in to the working distance.
 - **Prompt verification** — the `E` key badge template plus a template for the word **“Lake”**, so other `E` prompts such as *“Snowball Pick up”* near the spawn tree are ignored.
@@ -91,7 +92,7 @@ WAIT_BITE ── red "!" detected ──► left-click hook ──► HOOK_WAIT 
 | Element | How it is detected |
 | :--- | :--- |
 | **Teal zone** | Muted-teal colour mask inside the HUD region → longest horizontal run per row (gap-merged across the fish icon) → contiguous row blocks → pick the block whose left/right edges are *consistent* (a rectangle, jitter ≤ 4 px). Pond water/ice patches also pass the colour test but jitter, so they are rejected. |
-| **Fish icon** | Largest warm (goldfish) or bright-blue blob inside the track column, 40–320 px; a huge blob means a glow effect and is ignored. |
+| **Fish icon** | Largest **goldfish (warm), blue, red or green** blob inside the track; size limits are relative to the track interior, so small rare-fish icons and the big close-up icon both work; a huge blob means a glow effect and is ignored. |
 | **Progress bar** | Contiguous cyan run (growing upward) in the columns left of the zone. |
 | **Bite “!”** | Connected component of bright red above the character's head: area ≥ 700 px, 14–50 px wide, ≥ 48 px tall, aspect 1.9–5.0 (the bar of the “!”). |
 | **“Lake” prompt** | Multi-scale `TM_CCOEFF_NORMED` template match of the `E` badge (6 scales) + the word **Lake** template scaled to the badge (verification). |
@@ -154,7 +155,7 @@ start.bat
 
 1. Press **▶ Start bot** in the sidebar. The panel saves its settings, shrinks to the **mini overlay** (always-on-top card, top-left) and hands focus to Roblox — the panel stays visible while you fish. Click **Open panel** on the card to get the full dashboard back (the bot pauses while the panel is focused; click **▶ Return to game** to resume). Turn *Mini overlay while running* off in Settings if you prefer the full window to stay open instead.
 2. Watch **Dashboard** (stat cards, state strip, live preview, activity feed) or **Live preview** (large capture with overlays: teal = reel zone, amber = fish, blue = Lake prompt, red = bite-marker search area, yellow = OPEN PRESENT).
-3. **Settings** is where everything is edited and saved (the **Save settings** button writes `tsb_auto_fish_config.json`): the Discord **webhook URL** (with a *Send test message* button) and **private-server link** text fields, the **fishing tuning** (the *Close-up zoom mode (inward)* toggle, inward zoom back-off taps, cast hold, post-catch W nudge, bite timeout, post-catch timeout, stuck recovery time), the **reel controller** numbers (velocity look-ahead, deadband), the tamper-recovery thresholds and all run toggles. Out-of-range or non-numeric values are clamped/reset to defaults and written back into the fields when you save. The cards scroll with the mouse wheel; the save bar stays pinned at the bottom.
+3. **Settings** is where everything is edited and saved (the **Save settings** button writes `tsb_auto_fish_config.json`): the Discord **webhook URL** (with a *Send test message* button) and **private-server link** text fields, the **fishing tuning** (the *Close-up zoom mode (inward)* toggle, inward zoom back-off taps, cast hold, post-catch W nudge, rare catch box ratio, bite timeout, post-catch timeout, stuck recovery time), the **reel controller** numbers (velocity look-ahead, deadband), the tamper-recovery thresholds and all run toggles. Out-of-range or non-numeric values are clamped/reset to defaults and written back into the fields when you save. The cards scroll with the mouse wheel; the save bar stays pinned at the bottom.
 4. Press **F8** (anywhere) or **■ Stop bot** to finish. The bot releases all inputs and logs a summary.
 
 Useful flags: `--demo` fills the panel with sample data (for screenshots), `--page settings` opens a page directly.
@@ -202,7 +203,8 @@ python tsb_auto_fish.py --monitor --seconds 10  # detection only, no input
     "reel_lookahead_s": 0.12,
     "reel_deadband_px": 2.5,
     "zoom_mode": "outward",
-    "inward_backoff_taps": 1
+    "inward_backoff_taps": 3,
+    "rare_box_ratio": 0.22
   },
   "gui": { "monitor": false, "allow_relog": true, "zoom_reset": true, "compact": true, "yield_to_user": true, "background_mode": false }
 }
@@ -218,7 +220,8 @@ python tsb_auto_fish.py --monitor --seconds 10  # detection only, no input
 | `reel_lookahead_s` | 0.12 | Velocity look-ahead of the reel controller |
 | `reel_deadband_px` | 2.5 | Tracking-error deadband of the reel controller |
 | `zoom_mode` | `"outward"` | Camera zoom mode: `"outward"` = classic far view (max zoom out + a few taps in) · `"inward"` = close-up view (max zoom in + a few taps out): much bigger reel HUD / prompt / "!", more accurate detection |
-| `inward_backoff_taps` | 1 | How many `O` taps to zoom back out after reaching the closest zoom in `inward` mode (0 = stay at the closest zoom) |
+| `inward_backoff_taps` | 3 | How many `O` taps to zoom back out after reaching the closest zoom in `inward` mode (3 keeps the whole "!" and the reel HUD on screen; 0–1 is too close and clips the "!") |
+| `rare_box_ratio` | 0.22 | A catch counts as **RARE** when its teal box height is at most this fraction of the reel track height (smaller box = rarer fish) |
 
 ### 5. Optional: single-file EXE
 
@@ -235,7 +238,7 @@ produces `dist\TSBAutoFisher.exe` (no console). Config and `logs\` are kept next
 
 ```
 [start]   TSB Auto Fisher started (LIVE). relog_after=2, private_after=2, private_link=yes.
-[catch]   Fish/reel #14 finished after 3.0s (total catches 14, presents 2).
+[catch]   Fish/reel #14 finished after 3.0s (total catches 14, presents 2, rare 2, box 20%, RARE).
 [present] OPEN PRESENT detected -> clicked it (present #2).
 [tamper]  no bite for 16s. Count since last catch: 1/2 (total 1, catches 14).
 [search]  Cast prompt not visible - searching for the lake.

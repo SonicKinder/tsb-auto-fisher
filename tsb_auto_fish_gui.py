@@ -281,7 +281,7 @@ class App(tk.Tk):
         self.base_presents = 0
         self.ui.update({
             "state": "REEL", "focused": True, "search": False,
-            "catches": 14, "presents": 2, "tampers": 1, "relogs": 1,
+            "catches": 14, "presents": 2, "rare": 2, "tampers": 1, "relogs": 1,
             "reel": {"zt": 528, "zb": 593, "zl": 843, "zr": 867, "zh": 65, "zc": 560.5,
                      "fish": 556, "tall": False, "prog": 0.62, "hold": True, "fish_px": 112},
             "prompt": {"score": 0.99, "lake": 0.998, "loc": (983, 540), "on": False},
@@ -297,7 +297,7 @@ class App(tk.Tk):
             "bite! ('!' detected px=3265 comp=(2518, 38, 87, 941, 330)) -> hook click",
             "state WAIT_BITE -> HOOK_WAIT",
             "state HOOK_WAIT -> REEL",
-            "bar gone after 3.00s -> catch/reel finished (#13, 81 controller steps)",
+            "bar gone after 3.00s -> catch/reel finished (#13, 81 controller steps, box 20%, RARE)",
             "state REEL -> AFTER",
             "OPEN PRESENT button detected (score 0.98, at (825, 908)) -> clicking (893, 917) (present #2)",
             "catch nudge: stepping W 0.075s back up to the bank",
@@ -324,7 +324,8 @@ class App(tk.Tk):
                           "wait_bite_timeout_s": core.WAIT_BITE_TIMEOUT, "after_timeout_s": core.AFTER_TIMEOUT,
                           "stuck_recover_time_s": core.STUCK_RECOVER_TIME, "reel_lookahead_s": core.LOOKAHEAD,
                           "reel_deadband_px": core.DEADBAND, "zoom_mode": "outward",
-                          "inward_backoff_taps": core.INWARD_BACKOFF_TAPS},
+                          "inward_backoff_taps": core.INWARD_BACKOFF_TAPS,
+                          "rare_box_ratio": core.RARE_BOX_RATIO},
                "gui": {"monitor": False, "allow_relog": True,
                        "zoom_reset": True, "compact": True,
                        "yield_to_user": True, "background_mode": False}}
@@ -420,7 +421,8 @@ class App(tk.Tk):
         stats.pack(fill="x", padx=12)
         self.cmp_stats = {}
         for i, (key, label, col) in enumerate((("catches", "CATCHES", ACCENT), ("presents", "PRESENTS", WARN),
-                                               ("tampers", "TAMPERS", DANGER), ("relogs", "REJOINS", BLUE))):
+                                               ("rare", "RARE", PURPLE), ("tampers", "TAMPERS", DANGER),
+                                               ("relogs", "REJOINS", BLUE))):
             stats.grid_columnconfigure(i, weight=1, uniform="c")
             cell = tk.Frame(stats, bg=PANEL2)
             cell.grid(row=0, column=i, sticky="ew", pady=6)
@@ -531,14 +533,16 @@ class App(tk.Tk):
         pg.grid_rowconfigure(0, weight=0)
         stats = tk.Frame(pg, bg=BG)
         stats.grid(row=0, column=0, sticky="ew")
-        for i in range(4):
+        for i in range(5):
             stats.grid_columnconfigure(i, weight=1, uniform="s")
         self.card_catches = StatCard(stats, "Catches", ACCENT, "session 0 / total 0")
         self.card_presents = StatCard(stats, "Presents", WARN, "auto-unboxed")
+        self.card_rare = StatCard(stats, "Rare catches", PURPLE, "small box")
         self.card_tampers = StatCard(stats, "Tamper events", DANGER, "since catch 0")
         self.card_relogs = StatCard(stats, "Rejoins", BLUE, "0 / 2 before private")
-        for i, c in enumerate((self.card_catches, self.card_presents, self.card_tampers, self.card_relogs)):
-            c.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 10, 0))
+        for i, c in enumerate((self.card_catches, self.card_presents, self.card_rare,
+                               self.card_tampers, self.card_relogs)):
+            c.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
 
         # flow strip
         flow_card = Card(pg, pad=12)
@@ -724,6 +728,9 @@ class App(tk.Tk):
         self.num_after_w = self._num(ct.inner, "Post-catch W nudge (s)", "after_catch_w_s", t, core.AFTER_CATCH_W,
                                      0.0, 1.0, 0.025, "%.3f",
                                      "First tiny W tap right after reeling in (catching nudges you back a bit). If the prompt isn't back, a few slightly longer W taps follow - the bot never presses S here.")
+        self.num_rare_box = self._num(ct.inner, "Rare catch box ratio (≤)", "rare_box_ratio", t, core.RARE_BOX_RATIO,
+                                      0.05, 0.60, 0.01, "%.2f",
+                                      "A catch counts as RARE when its teal box height is at most this fraction of the reel track height (smaller box = rarer fish; 0.22 = 22 %).")
         self.num_bite_timeout = self._num(ct.inner, "Bite timeout (s)", "wait_bite_timeout_s", t, core.WAIT_BITE_TIMEOUT,
                                           3.0, 120.0, 1.0, "%.0f",
                                           "Seconds to wait for the red \"!\" after casting before counting a tamper.")
@@ -1024,7 +1031,7 @@ class App(tk.Tk):
         )
         core.STOP_EVENT.clear()
         self.bot = core.Bot(args)
-        self.ui.update({"state": "IDLE", "catches": 0, "presents": 0, "tampers": 0, "relogs": 0,
+        self.ui.update({"state": "IDLE", "catches": 0, "presents": 0, "rare": 0, "tampers": 0, "relogs": 0,
                         "focused": True, "reel": None, "prompt": None, "bang": None, "present": None,
                         "search": False, "background": bool(g.get("background_mode", False))})
         bot = self.bot
@@ -1227,7 +1234,7 @@ class App(tk.Tk):
             self.cmp_dot.create_oval(2, 2, 11, 11, fill=st_col, outline="")
             self.cmp_state.configure(text=st_txt, fg=st_col)
             self.cmp_desc.configure(text=desc)
-            for k in ("catches", "presents", "tampers", "relogs"):
+            for k in ("catches", "presents", "rare", "tampers", "relogs"):
                 self.cmp_stats[k].configure(text=str(u.get(k, 0)))
 
         # "Return to game" button is shown while the bot runs in the full-size window
@@ -1254,8 +1261,10 @@ class App(tk.Tk):
         # stats
         catches = u.get("catches", 0)
         presents = u.get("presents", 0)
+        rare = u.get("rare", 0)
         tampers = u.get("tampers", 0)
         relogs = u.get("relogs", 0)
+        rare_pct = float(self.cfg.get("tuning", {}).get("rare_box_ratio", core.RARE_BOX_RATIO)) * 100.0
         if self.running and self.session_start:
             up = int(time.time() - self.session_start)
             up_s = f"{up // 60}:{up % 60:02d}"
@@ -1268,9 +1277,11 @@ class App(tk.Tk):
             rate = f"  ·  {sess_catches / (el / 3600):.0f}/h" if sess_catches else ""
         self.card_catches.set(catches, f"session {sess_catches}{rate}  ·  uptime {up_s}")
         self.card_presents.set(presents, "auto-unboxed")
+        self.card_rare.set(rare, f"box ≤ {rare_pct:.0f}% of track · rarer fish = smaller box")
         self.card_tampers.set(tampers, f"rejoin limit after {self.cfg.get('relog_after_tampers', 2)}")
         self.card_relogs.set(relogs, f"private after {self.cfg.get('private_after_relogs', 2)}")
-        self.sb_mini.configure(text=f"catches {catches}  ·  presents {presents}\ntampers {tampers}  ·  rejoins {relogs}")
+        self.sb_mini.configure(text=f"catches {catches}  ·  rare {rare}  ·  presents {presents}\n"
+                                     f"tampers {tampers}  ·  rejoins {relogs}")
 
         # flow strip
         if getattr(self, "_flow_state", None) != state or self.flow_canvas.winfo_width() > 10 and getattr(self, "_flow_w", 0) != self.flow_canvas.winfo_width():

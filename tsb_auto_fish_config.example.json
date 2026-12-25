@@ -12,7 +12,8 @@
     "reel_lookahead_s": 0.12,
     "reel_deadband_px": 2.5,
     "zoom_mode": "outward",
-    "inward_backoff_taps": 1
+    "inward_backoff_taps": 3,
+    "rare_box_ratio": 0.22
   },
   "gui": {
     "monitor": false,
