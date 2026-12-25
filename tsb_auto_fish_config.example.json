@@ -1,0 +1,25 @@
+{
+  "webhook_url": "",
+  "private_server_link": "",
+  "relog_after_tampers": 2,
+  "private_after_relogs": 2,
+  "tuning": {
+    "cast_hold_s": 0.85,
+    "after_catch_w_s": 0.075,
+    "wait_bite_timeout_s": 16.0,
+    "after_timeout_s": 8.0,
+    "stuck_recover_time_s": 12.0,
+    "reel_lookahead_s": 0.12,
+    "reel_deadband_px": 2.5,
+    "zoom_mode": "outward",
+    "inward_backoff_taps": 1
+  },
+  "gui": {
+    "monitor": false,
+    "allow_relog": true,
+    "zoom_reset": true,
+    "compact": true,
+    "yield_to_user": true,
+    "background_mode": false
+  }
+}

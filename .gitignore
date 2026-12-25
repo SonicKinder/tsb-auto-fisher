@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# PyInstaller
+build/
+dist/
+*.spec
+*.manifest
+
+# Runtime output
+logs/
+*.log
+*.csv
+debug_*.jpg
+stuck_*.png
+
+# OS / editors
+Thumbs.db
+desktop.ini
+.DS_Store
+.idea/
+.vscode/
+
+# Local secrets: keep your real webhook / private-server link out of git.
+# tsb_auto_fish_config.json holds your personal settings (webhook URL, private-server
+# link, tuning) and is NOT committed; tsb_auto_fish_config.example.json is the template.
+tsb_auto_fish_config.json
+tsb_auto_fish_config.local.json
